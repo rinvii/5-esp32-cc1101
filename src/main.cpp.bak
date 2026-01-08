@@ -1,0 +1,110 @@
+#include <Arduino.h>
+#include <RadioLib.h>
+
+// Hardware (ESP32-C6 <-> CC1101)
+// SCK=19, MISO=21, MOSI=20, CS=18, GDO0=22, RST=NC, GDO2=23
+#define PIN_CS 18
+#define PIN_GDO0 22
+#define PIN_RST RADIOLIB_NC
+#define PIN_GDO2 23
+
+CC1101 radio = new Module(PIN_CS, PIN_GDO0, PIN_RST, PIN_GDO2);
+
+// TX Code
+#ifdef BUILD_TX
+
+void setup() {
+  Serial.begin(115200);
+  delay(1000); 
+
+  SPI.begin(19, 21, 20, 18);
+
+  Serial.print(F("CC1101 Init... "));
+  int state = radio.begin(433.92);
+
+  if (state == RADIOLIB_ERR_NONE) {
+    Serial.println(F("SUCCESS"));
+  } else {
+    Serial.print(F("FAILED: "));
+    Serial.println(state);
+    delay(1000);
+  }
+}
+
+void loop() {
+  if (Serial.available()) {
+    char c = Serial.read();
+    if (c == 's') {
+      Serial.println(F("Sleep..."));
+      radio.sleep();
+      while (true);
+    }
+  }
+
+  Serial.print(F("TX Sending... "));
+
+  String msg = "Hello World #" + String(millis());
+  int state = radio.transmit(msg);
+
+  if (state == RADIOLIB_ERR_NONE) {
+    Serial.println(F("success"));
+  } else {
+    Serial.print(F("failed: "));
+    Serial.println(state);
+  }
+
+  delay(1000);
+}
+
+#endif 
+
+// RX Code
+#ifdef BUILD_RX
+
+void setup() {
+  Serial.begin(115200);
+  delay(1000);
+
+  SPI.begin(19, 21, 20, 18);
+
+  Serial.print(F("CC1101 Init... "));
+  int state = radio.begin(433.92);
+
+  if (state == RADIOLIB_ERR_NONE) {
+    Serial.println(F("SUCCESS"));
+  } else {
+    Serial.print(F("FAILED: "));
+    Serial.println(state);
+    delay(1000);
+  }
+}
+
+void loop() {
+  if (Serial.available()) {
+    char c = Serial.read();
+    if (c == 's') {
+      Serial.println(F("Sleep..."));
+      radio.sleep();
+      while (true);
+    }
+  }
+
+  String str;
+  int state = radio.receive(str);
+
+  if (state == RADIOLIB_ERR_NONE) {
+    Serial.println(F("Packet received!"));
+    Serial.print(F("  Data: "));
+    Serial.println(str);
+    Serial.print(F("  RSSI: "));
+    Serial.print(radio.getRSSI());
+    Serial.println(F(" dBm"));
+  } else if (state == RADIOLIB_ERR_RX_TIMEOUT) {
+    // timeout
+  } else {
+    Serial.print(F("Error: "));
+    Serial.println(state);
+  }
+}
+
+#endif 

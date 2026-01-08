@@ -1,0 +1,156 @@
+#ifdef BUILD_RX
+#include <Arduino.h>
+#include <BLE2902.h>
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLEUtils.h>
+#include <RCSwitch.h>
+#include <RadioLib.h>
+
+// Pins
+#define PIN_CS 18
+#define PIN_GDO0 22
+#define PIN_RST RADIOLIB_NC
+#define PIN_GDO2 23
+
+// BLE
+#define SERVICE_UUID "4fafc201-1fb5-459e-8fcc-c5c9c331914b"
+#define CHARACTERISTIC_UUID "beb5483e-36e1-4688-b7f5-ea07361b26a8"
+
+// Globals
+CC1101 radio = new Module(PIN_CS, PIN_GDO0, PIN_RST, PIN_GDO2);
+RCSwitch mySwitch = RCSwitch();
+BLECharacteristic *pCharacteristic = NULL;
+bool deviceConnected = false;
+bool oldDeviceConnected = false;
+
+enum AppMode { MODE_MENU, MODE_SNIFFER, MODE_SCANNER };
+AppMode currentMode = MODE_MENU;
+bool modeInitialized = false;
+
+float hopperList[] = {315.00, 390.00, 433.92, 434.42, 868.35, 915.00};
+int hopperLen = 6;
+
+class MyServerCallbacks : public BLEServerCallbacks {
+  void onConnect(BLEServer *pServer) { deviceConnected = true; };
+  void onDisconnect(BLEServer *pServer) { deviceConnected = false; }
+};
+
+void sendToPhone(String text) {
+  if (deviceConnected) {
+    pCharacteristic->setValue((uint8_t *)text.c_str(), text.length());
+    pCharacteristic->notify();
+  }
+}
+
+float getPreciseRSSI(float freq) {
+  radio.setFrequency(freq);
+  radio.receiveDirect();
+  float peakRSSI = -120.0;
+  unsigned long windowStart = micros();
+  while (micros() - windowStart < 2000) {
+    float current = radio.getRSSI();
+    if (current > peakRSSI) peakRSSI = current;
+    yield();
+  }
+  return peakRSSI;
+}
+
+void setupSniffer() {
+  radio.reset();
+  if (radio.begin(433.92) == RADIOLIB_ERR_NONE) {
+    radio.setOOK(true);
+    radio.setRxBandwidth(540.0);
+    radio.receiveDirect();
+    mySwitch.enableReceive(digitalPinToInterrupt(PIN_GDO2));
+    modeInitialized = true;
+  }
+}
+
+void loopSniffer() {
+  if (mySwitch.available()) {
+    unsigned long value = mySwitch.getReceivedValue();
+    if (value != 0) {
+      String bleMsg = "V:" + String(value) + " P:" + String(mySwitch.getReceivedProtocol());
+      sendToPhone(bleMsg);
+    }
+    mySwitch.resetAvailable();
+  }
+}
+
+void setupScanner() {
+  radio.reset();
+  radio.begin(433.92);
+  radio.setOOK(true);
+  radio.setRxBandwidth(540.0);
+  modeInitialized = true;
+}
+
+void loopScanner() {
+  for (int i = 0; i < hopperLen; i++) {
+    float rssi = getPreciseRSSI(hopperList[i]);
+    Serial.printf(">spectrum:%f:%f%s\n", hopperList[i], rssi, i == 0 ? "|xy|clr" : "|xy");
+  }
+  delay(20);
+}
+
+void setup() {
+  Serial.begin(921600);
+  BLEDevice::init("ESP32_Scanner");
+  BLEServer *pServer = BLEDevice::createServer();
+  pServer->setCallbacks(new MyServerCallbacks());
+  BLEService *pService = pServer->createService(SERVICE_UUID);
+  pCharacteristic = pService->createCharacteristic(CHARACTERISTIC_UUID, BLECharacteristic::PROPERTY_NOTIFY);
+  pCharacteristic->addDescriptor(new BLE2902());
+  pService->start();
+  BLEDevice::startAdvertising();
+
+  SPI.begin(19, 21, 20, 18);
+}
+
+void loop() {
+  if (Serial.available()) {
+    char input = Serial.read();
+    if (input == '1') { currentMode = MODE_SNIFFER; modeInitialized = false; }
+    else if (input == '2') { currentMode = MODE_SCANNER; modeInitialized = false; }
+  }
+
+  switch (currentMode) {
+    case MODE_SNIFFER: if (!modeInitialized) setupSniffer(); loopSniffer(); break;
+    case MODE_SCANNER: if (!modeInitialized) setupScanner(); loopScanner(); break;
+    default: break;
+  }
+
+  if (!deviceConnected && oldDeviceConnected) { delay(500); BLEDevice::startAdvertising(); }
+  oldDeviceConnected = deviceConnected;
+}
+#endif
+
+#ifdef BUILD_TX
+#include <Arduino.h>
+#include <RCSwitch.h>
+#include <RadioLib.h>
+
+#define PIN_CS 18
+#define PIN_GDO0 22
+#define PIN_RST RADIOLIB_NC
+#define PIN_GDO2 23
+
+CC1101 radio = new Module(PIN_CS, PIN_GDO0, PIN_RST, PIN_GDO2);
+RCSwitch mySender = RCSwitch();
+
+void setup() {
+  Serial.begin(115200);
+  SPI.begin(19, 21, 20, 18);
+  if (radio.begin(433.92) == RADIOLIB_ERR_NONE) {
+    radio.setOOK(true);
+    radio.transmitDirect();
+    mySender.enableTransmit(PIN_GDO0);
+  }
+}
+
+void loop() {
+  mySender.send(1234, 24);
+  delay(3000);
+}
+#endif
